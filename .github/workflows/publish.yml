@@ -1,0 +1,58 @@
+name: Publish (manual only)
+
+# DRAFT. Publishes @captapi/n8n-nodes-captapi to npm with provenance, as n8n
+# requires for verified community nodes since 1 May 2026:
+# https://docs.n8n.io/integrations/creating-nodes/deploy/submit-community-nodes/
+#
+# It cannot run by accident:
+# - the only trigger is workflow_dispatch (a person clicks "Run workflow" in
+#   the Actions tab); no push, tag, schedule or pull_request trigger;
+# - the run stops unless the "confirm_version" input equals the version in
+#   package.json;
+# - it has no npm credential until the owner sets up npm Trusted Publishing for
+#   this file (or adds an NPM_TOKEN secret), so a run before that fails at publish.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_version:
+        description: "Type the exact version from package.json to publish it"
+        required: true
+        type: string
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      # OIDC token for npm provenance (and Trusted Publishing).
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Check the typed version
+        env:
+          CONFIRM_VERSION: ${{ inputs.confirm_version }}
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [ "$CONFIRM_VERSION" != "$PKG_VERSION" ]; then
+            echo "confirm_version '$CONFIRM_VERSION' does not match package.json '$PKG_VERSION'; nothing published."
+            exit 1
+          fi
+
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+
+      - name: Release (lint, build, npm publish with provenance)
+        # n8n-node release detects GITHUB_ACTIONS and publishes with
+        # NPM_CONFIG_PROVENANCE=true. With Trusted Publishing, NPM_TOKEN stays unset.
+        run: |
+          [ -n "$NPM_TOKEN" ] && npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+          npm run release
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
